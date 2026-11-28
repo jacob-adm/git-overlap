@@ -9,6 +9,7 @@ import os
 import unittest
 
 from fixtures import needs_pairmerge_git
+from git_overlap import audit
 from test_json import ROOT, JsonTest, git, tool
 
 # The version the command reports, read the way a user would.
@@ -111,7 +112,12 @@ class AuditJsonTest(unittest.TestCase):
         data = b"b1\tb2\nb1\tb3\n"
         jcode, jout, _ = tool("pairmerge", self.repo, ["--json"], data)
         code, doc, _ = self.audit("pairmerge", [], data)
-        self.assertEqual([f["record"] for f in doc["findings"]], json.loads(jout))
+        # A conflicting pair's records become one finding listing its paths; a clean one is kept.
+        rows = json.loads(jout)
+        self.assertEqual([f["record"] for f in doc["findings"]], [
+            {"ref_a": "b1", "ref_b": "b2", "result": "conflict",
+             "paths": [r["path"] for r in rows if r["result"] == "conflict"]},
+            [r for r in rows if r["result"] == "clean"][0]])
         self.assertEqual(code, jcode)
         got = [(f["rule"], f["severity"], f["message"], f["evidence"]) for f in doc["findings"]]
         self.assertEqual(got, [
@@ -156,6 +162,39 @@ class AuditJsonTest(unittest.TestCase):
         documented = json.loads(block.split("```", 1)[0])
         documented["tool"]["version"] = got["tool"]["version"]
         self.assertEqual(documented, got)
+
+class PairmergeGroupingTest(unittest.TestCase):
+    """The records of one conflicting or stale pair become one finding with all its paths."""
+
+    def rows(self, a, b, result, paths):
+        """One pairmerge record per path for the pair a, b."""
+        return [{"ref_a": a, "ref_b": b, "result": result, "path": p} for p in paths]
+
+    def test_one_finding_per_pair(self):
+        """30 conflicting paths give one finding; clean and one-path pairs keep their sentence."""
+        paths = ["lib/f%d.js" % i for i in range(30)]
+        rows = (self.rows("p1", "p2", "conflict", paths) + self.rows("p1", "p3", "clean", [""])
+                + self.rows("p2", "p3", "conflict", ["a.txt"]))
+        got = audit.pairmerge_findings(rows, None)
+        self.assertEqual([(f["rule"], f["severity"]) for f in got], [
+            ("git-overlap.pairmerge.conflict", "high"), ("git-overlap.pairmerge.clean", "info"),
+            ("git-overlap.pairmerge.conflict", "high")])
+        self.assertEqual(got[0]["message"], "p1 and p2 conflict in 30 paths: lib/f0.js, "
+                         "lib/f1.js, lib/f2.js and 27 more")
+        self.assertEqual(got[0]["record"], {"ref_a": "p1", "ref_b": "p2", "result": "conflict",
+                                            "paths": paths})
+        self.assertEqual(got[0]["evidence"], {"ref": "p1", "path": "lib/f0.js"})
+        # One path keeps the sentence it had.
+        self.assertEqual(got[2]["message"], "p2 and p3 conflict in a.txt")
+
+    def test_stale_and_onto(self):
+        """Stale and conflict records of one pair are separate findings; --onto words stay."""
+        got = audit.pairmerge_findings(self.rows("p1", "p2", "stale", ["a", "b"])
+                                       + self.rows("p1", "p2", "conflict", ["c"]), "main")
+        self.assertEqual([f["message"] for f in got], [
+            "p1 or p2 no longer merges into main: conflict in 2 paths: a, b",
+            "p1 and p2 conflict in c when both land on main, p1 first"])
+
 
 if __name__ == "__main__":
     unittest.main()

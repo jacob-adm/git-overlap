@@ -599,7 +599,7 @@ def _pairmerge(argv, state):
     code = EXIT_FOUND if found else EXIT_NOTHING
     if state is not None:
         onto = state["target"].get("base")
-        return code, [audit.pairmerge_finding(row, onto) for row in out.rows]
+        return code, audit.pairmerge_findings(out.rows, onto)
     out.finish()
     return code
 
