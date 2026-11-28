@@ -329,7 +329,9 @@ named `demo` where `b1` and `b2` change the same line of `a.txt` and `b3` adds `
       },
       "message": "b1 and b2 conflict in a.txt",
       "record": {
-        "path": "a.txt",
+        "paths": [
+          "a.txt"
+        ],
         "ref_a": "b1",
         "ref_b": "b2",
         "result": "conflict"
@@ -370,7 +372,7 @@ named `demo` where `b1` and `b2` change the same line of `a.txt` and `b3` adds `
 | `tool` | `git-overlap` and its version. |
 | `target` | `kind` `repository`; `name`, the name of the current directory (`git overlap` needs no repository); `ref`, REF of `--with`; `base`, BASE of `--onto`. |
 | `exit` | The exit status of the run, 0, 1 or 2. |
-| `findings` | One object per record, in the order of `--json`. |
+| `findings` | One object per record, in the order of `--json`; for `git pairmerge`, one per conflicting or stale pair, however many paths it has. |
 | `errors` | One object per error, with the `message` also written to standard error. |
 
 Each finding has:
@@ -378,15 +380,19 @@ Each finding has:
 | Record | `rule` | `severity` | `message` |
 | --- | --- | --- | --- |
 | `git overlap` pair | `git-overlap.overlap` | `low` | `refA and refB both change PATH` |
-| `conflict` | `git-overlap.pairmerge.conflict` | `high` | `refA and refB conflict in PATH`, and with `--onto`, `when both land on BASE, refA first` |
-| `stale` | `git-overlap.pairmerge.stale` | `high` | `refA or refB no longer merges into BASE: conflict in PATH` |
+| `conflict` | `git-overlap.pairmerge.conflict` | `high` | `refA and refB conflict in PATH`, or with several paths `in N paths: P1, P2, P3 and M more`; with `--onto`, `when both land on BASE, refA first` |
+| `stale` | `git-overlap.pairmerge.stale` | `high` | `refA or refB no longer merges into BASE: conflict in PATH`, or `in N paths: ...` as above |
 | `clean` | `git-overlap.pairmerge.clean` | `info` | `refA and refB merge cleanly`, with the same `--onto` words |
 
 The severity is fixed by the record, never by the files: two refs that change one file may still
 merge, while a conflict or a stale ref stops a merge. A `clean` record is `info`, so the exit
 status is the same as with the other outputs. `evidence` holds `path` (none for `clean`) and
-`ref`: REF of `--with` for `git overlap` when given, else refA. `record` is the `--json` record,
-unchanged.
+`ref`: REF of `--with` for `git overlap` when given, else refA; for a pair with several paths,
+`path` is the first. `record` is the `--json` record, unchanged, except for a conflicting or
+stale pair: the records of one pair (one per path) become one record with `ref_a`, `ref_b`,
+`result` and `paths`, the paths in `--json` order. On a busy repository this keeps one finding
+per pair that clashes, where one per path made hundreds. The default and `--json` outputs keep
+one record per path.
 
 The object is written once the run ends, also on an error, so a reader always gets one object.
 On an error (a malformed record, an unknown ref, a usage error such as `--json` with

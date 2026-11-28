@@ -3,6 +3,8 @@
 
 Each record becomes a finding that keeps the --json record unchanged under "record" and adds a
 rule id, a fixed severity, one sentence and its evidence. A clean pair is listed as "info".
+For pairmerge, the records of one conflicting or stale pair (one per path) become one finding
+whose record lists the paths, so a reader sees which pairs clash without reading every path.
 """
 
 import json
@@ -53,6 +55,47 @@ def pairmerge_finding(row, onto):
         "message": text,
         "evidence": evidence,
         "record": row,
+    }
+
+
+# Paths named in a grouped pairmerge message before "and N more".
+SHOWN_PATHS = 3
+
+
+def pairmerge_findings(rows, onto):
+    """The findings for `git pairmerge` records: one per clean pair, and one per conflicting or
+    stale pair with all its paths, in the order the pairs first appear."""
+    findings, groups = [], {}
+    for row in rows:
+        if row["result"] == "clean":
+            findings.append(pairmerge_finding(row, onto))
+            continue
+        key = (row["ref_a"], row["ref_b"], row["result"])
+        if key not in groups:
+            groups[key] = {"ref_a": key[0], "ref_b": key[1], "result": key[2], "paths": []}
+            findings.append(groups[key])
+        groups[key]["paths"].append(row["path"])
+    return [f if "rule" in f else pairmerge_group_finding(f, onto) for f in findings]
+
+
+def pairmerge_group_finding(group, onto):
+    """The finding for one conflicting or stale pair; GROUP has ref_a, ref_b, result, paths."""
+    a, b, result, paths = group["ref_a"], group["ref_b"], group["result"], group["paths"]
+    where = paths[0] if len(paths) == 1 else "%d paths: %s%s" % (
+        len(paths), ", ".join(paths[:SHOWN_PATHS]),
+        " and %d more" % (len(paths) - SHOWN_PATHS) if len(paths) > SHOWN_PATHS else "")
+    landing = " when both land on %s, %s first" % (onto, a) if onto else ""
+    if result == "stale":
+        text = "%s or %s no longer merges into %s: conflict in %s" % (a, b, onto, where)
+    else:
+        text = "%s and %s conflict in %s%s" % (a, b, where, landing)
+    rule = "pairmerge." + result
+    return {
+        "rule": "git-overlap." + rule,
+        "severity": SEVERITY.get(rule, "high"),
+        "message": text,
+        "evidence": {"ref": a, "path": paths[0]},
+        "record": group,
     }
 
 
