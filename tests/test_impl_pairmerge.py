@@ -213,10 +213,14 @@ class PairmergeTest(unittest.TestCase):
         """
         repo = self.repo
         # crlf rewrites the line ending of lib.txt and c edits the same line: a conflict in
-        # git's plain line merge. Bytes, so no platform newline translation touches the file.
+        # git's plain line merge. The fixture writes text, so lib.txt already ends in CRLF on
+        # Windows: flip whichever line ending it has, as bytes, to change only the ending.
         git(repo, "switch", "-q", "-c", "crlf", "main")
-        with open(os.path.join(repo, "lib.txt"), "wb") as handle:
-            handle.write(b"lib\r\n")
+        path = os.path.join(repo, "lib.txt")
+        with open(path, "rb") as handle:
+            old = handle.read()
+        with open(path, "wb") as handle:
+            handle.write(old.replace(b"\r\n", b"\n") if b"\r\n" in old else old.replace(b"\n", b"\r\n"))
         git(repo, "commit", "-q", "-am", "crlf")
         git(repo, "switch", "-q", "main")
         self.assertEqual(self.pairmerge([], b"a\tb\ncrlf\tc\n")[:2],
