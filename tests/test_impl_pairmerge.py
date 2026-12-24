@@ -125,6 +125,31 @@ class PairmergeTest(unittest.TestCase):
         self.pairmerge(["--attributes", self.attrs], b"a\tb\n")
         self.assertEqual(object_store(self.repo), before)
 
+    def test_a_missing_object_is_not_fetched(self):
+        """In a partial clone git would run the remote's uploadpack command to fetch it."""
+        git(self.repo, "switch", "-q", "a")
+        write(self.repo, "CHANGELOG.md", "# log\n- a2\n")
+        git(self.repo, "commit", "-q", "-a", "-m", "a2")
+        oid = git(self.repo, "rev-parse", "a:CHANGELOG.md").strip()
+        side = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, side, ignore_errors=True)
+        script, ran = (os.path.join(side, name).replace("\\", "/") for name in ("f", "ran"))
+        with open(script, "w", newline="\n") as handle:
+            handle.write("#!/bin/sh\ntouch '%s'\nexit 1\n" % ran)
+        os.chmod(script, 0o755)
+        for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "o"),
+                           ("remote.o.promisor", "true"), ("remote.o.url", side),
+                           ("remote.o.uploadpack", script)):
+            git(self.repo, "config", key, value)
+        blob = os.path.join(self.repo, ".git", "objects", oid[:2], oid[2:])
+        os.chmod(blob, 0o600)
+        os.remove(blob)
+        code, out, err = self.pairmerge([], b"a\tb\n")
+        self.assertFalse(os.path.exists(ran), "the remote's uploadpack command ran")
+        self.assertEqual((code, out), (2, b""))
+        self.assertIn(b"partial clone", err)
+        self.assertEqual(err.count(b"\n"), 1, err)
+
     def test_errors_exit_2(self):
         """Unknown ref, malformed record and unreadable FILE exit 2 before any output.
 

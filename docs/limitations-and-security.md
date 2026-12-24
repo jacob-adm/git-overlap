@@ -32,6 +32,9 @@
 ## Security
 
 - `git footprint` and `git overlap` write nothing. `git overlap` runs no git at all.
+- git may not fetch, because that can run commands the repository's config names. In a partial
+  clone (`git clone --filter`) with a needed object missing, `git footprint` and `git pairmerge`
+  exit 2; run `git fetch --refetch --no-filter` there first.
 - `git pairmerge` writes nothing to the repository. Every git call that can write an object runs
   with `GIT_OBJECT_DIRECTORY` set to a private temporary directory, `git-pairmerge-*` in the
   temporary directory Python chooses (`TMPDIR` if set), and the repository's object directory as
