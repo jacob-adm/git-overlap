@@ -206,6 +206,36 @@ class PairmergeTest(unittest.TestCase):
             git(repo, "config", key, value)
         self.assertEqual(self.pairmerge([], b"mv\ted\n")[:2], (0, b"mv\ted\tclean\t\n"))
 
+    def test_user_merge_config_does_not_hide_a_conflict(self):
+        """merge.default and merge.renormalize would make a conflict clean; the pins keep it.
+
+        SPEC: "Merge mechanism" (merge settings are pinned).
+        """
+        repo = self.repo
+        # crlf rewrites the line ending of lib.txt and c edits the same line: a conflict in
+        # git's plain line merge. The fixture writes text, so lib.txt already ends in CRLF on
+        # Windows: flip whichever line ending it has, as bytes, to change only the ending.
+        git(repo, "switch", "-q", "-c", "crlf", "main")
+        path = os.path.join(repo, "lib.txt")
+        with open(path, "rb") as handle:
+            old = handle.read()
+        with open(path, "wb") as handle:
+            handle.write(old.replace(b"\r\n", b"\n") if b"\r\n" in old else old.replace(b"\n", b"\r\n"))
+        git(repo, "commit", "-q", "-am", "crlf")
+        git(repo, "switch", "-q", "main")
+        self.assertEqual(self.pairmerge([], b"a\tb\ncrlf\tc\n")[:2],
+                         (1, b"a\tb\tconflict\tCHANGELOG.md\ncrlf\tc\tconflict\tlib.txt\n"))
+        # union resolves every conflict by keeping both sides; renormalize with autocrlf
+        # treats the line-ending change as no change.
+        for key, value in (("merge.default", "union"), ("merge.renormalize", "true"),
+                           ("core.autocrlf", "true")):
+            git(repo, "config", key, value)
+        self.assertEqual(self.pairmerge([], b"a\tb\ncrlf\tc\n")[:2],
+                         (1, b"a\tb\tconflict\tCHANGELOG.md\ncrlf\tc\tconflict\tlib.txt\n"))
+        git(repo, "config", "--unset", "merge.default")
+        self.assertEqual(self.pairmerge([], b"crlf\tc\n")[:2],
+                         (1, b"crlf\tc\tconflict\tlib.txt\n"))
+
     @unittest.skipIf(os.name == "nt", "Windows paths cannot contain ':' after the drive")
     def test_repository_path_with_separator(self):
         """A repository directory whose name holds ':' still works (C-quoted alternates).
