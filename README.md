@@ -66,7 +66,7 @@ git footprint --version
 ```
 
 ```text
-git-footprint 0.8.1
+git-footprint 0.9.0
 ```
 
 Use `-h` for usage: `git footprint --help` is answered by git itself, which looks for a manual
