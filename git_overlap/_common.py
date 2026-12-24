@@ -340,6 +340,9 @@ def for_terminal(field):
 def git(args, extra_env=None, data=None, cwd=None):
     """Run git with list args (never a shell) and LC_ALL=C.
 
+    git may not use any transport: fetching a missing object of a partial clone runs commands
+    that the repository's config names, such as remote.NAME.uploadpack.
+
     Args:
         args: The arguments after "git", as str or bytes. Bytes are converted with
             os.fsdecode, which gives the original bytes back to git on POSIX and UTF-8 on
@@ -360,6 +363,7 @@ def git(args, extra_env=None, data=None, cwd=None):
     env.update(extra_env or {})
     # A fixed locale keeps git's behaviour and messages independent of the user's settings.
     env["LC_ALL"] = "C"
+    env["GIT_ALLOW_PROTOCOL"] = "none"
     argv = ["git"]
     for arg in args:
         if isinstance(arg, bytes):
@@ -416,6 +420,15 @@ def resolve(ref, extra_env=None):
     return sha
 
 
+PARTIAL_CLONE = ('the repository is a partial clone and an object is missing; run '
+                 '"git fetch --refetch --no-filter" in it first')
+
+
+def missing_object(stderr):
+    """Whether git failed because it was not allowed to fetch an object."""
+    return b"promisor remote" in stderr or (b"transport '" in stderr and b"not allowed" in stderr)
+
+
 def git_error(stderr, code):
     """Describe a git failure for an error message: the first line of stderr, escaped.
 
@@ -431,6 +444,8 @@ def git_error(stderr, code):
 
     SPEC: "Errors" (one line, escaped).
     """
+    if missing_object(stderr):
+        return PARTIAL_CLONE
     lines = stderr.strip().splitlines()
     if lines:
         # Only the first line: the SPEC's error is exactly one line.
