@@ -218,8 +218,9 @@ agent/a	agent/b	conflict	src/app.py
   merge is git's plain line merge. `$GIT_DIR/info/attributes`, `core.attributesFile` and merge
   drivers defined in git config still apply, so a syntax-aware merge driver (a third-party tool
   such as Mergiraf) can be evaluated by configuring it in git config and naming it in FILE.
-- Pins `merge.renames=true`, `merge.directoryRenames=conflict` and `merge.renameLimit=7000`
-  (git's documented defaults), so user configuration cannot change a verdict.
+- Pins `merge.renames=true`, `merge.directoryRenames=conflict`, `merge.renameLimit=7000`,
+  `merge.renormalize=false` and `merge.default=text` (git's documented defaults), so user
+  configuration cannot change a verdict.
 - Decides clean or conflict by git's exit status and never parses git's messages. A conflict for
   which git lists no path is written with an empty path field.
 

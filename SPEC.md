@@ -210,9 +210,10 @@ landed on BASE, first one then the other? Without `--onto` the behaviour above i
   FILE replaces the repository's own `.gitattributes` files; it is not combined with them. To start
   from the committed ones: `git show main:.gitattributes > f`, edit `f`, pass `--attributes f`.
 - **Merge settings are pinned to git's documented defaults** with `-c` on every merge-tree call:
-  `merge.renames`, `merge.directoryRenames` and `merge.renameLimit` (the implementer takes each
-  default from git's Documentation for the floor version and cites it in a code comment), so user
-  configuration cannot turn a clean pair into a conflict or back.
+  `merge.renames`, `merge.directoryRenames`, `merge.renameLimit`, `merge.renormalize` and
+  `merge.default` (the implementer takes each default from git's Documentation for the floor
+  version and cites it in a code comment), so user configuration cannot turn a clean pair into a
+  conflict or back.
 - Still honoured, because git gives them precedence or because they are the point:
   `$GIT_DIR/info/attributes`, `core.attributesFile`, and merge drivers defined in git config (which
   is how a syntax-aware driver such as Mergiraf can be evaluated).

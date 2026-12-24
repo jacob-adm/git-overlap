@@ -59,8 +59,15 @@ GIT_FLOOR = (2, 43)
 #                          currently defaults to 7000." Setting merge.renameLimit explicitly
 #                          ends that fallback chain, so diff.renameLimit (whose own default,
 #                          1000, applies to diff only) needs no pin.
+#   merge.renormalize      Off unless set ("Tell Git that canonical representation of files
+#                          in the repository has changed over time"); on, with core.autocrlf,
+#                          a line-ending change no longer conflicts with an edit.
+#   merge.default          Unset, paths without a merge attribute get the built-in 3-way
+#                          driver, which gitattributes(5) names "text"; set to union, say, it
+#                          resolves every conflict.
 PINNED_CONFIG = ("-c", "merge.renames=true", "-c", "merge.directoryRenames=conflict",
-                 "-c", "merge.renameLimit=7000")
+                 "-c", "merge.renameLimit=7000", "-c", "merge.renormalize=false",
+                 "-c", "merge.default=text")
 
 # The landing commit M_R of --onto: fixed author, committer and dates, so its id (which git
 # embeds in PATH~<id> names) is the same on every run (SPEC "--onto BASE", Mechanism). The
