@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 
 from . import __version__
 
@@ -337,6 +338,47 @@ def for_terminal(field):
     return "".join(out).encode("utf-8")
 
 
+# The git processes running now, so that stop_git can end those started by other threads.
+_RUNNING = set()
+_RUNNING_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+
+
+def _communicate(proc, data):
+    """Like subprocess.run on a started `proc`, and known to stop_git while it runs."""
+    with proc:
+        try:
+            with _RUNNING_LOCK:
+                _RUNNING.add(proc)
+                # Started just as stop_git ran: it did not see this one.
+                if _STOPPING.is_set():
+                    proc.kill()
+            return proc.communicate(data)
+        except BaseException:
+            # A signal handler raised: end git now, as subprocess.run does.
+            proc.kill()
+            raise
+        finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(proc)
+
+
+def stop_git(pool):
+    """End the git processes that `pool` runs, and wait until its threads are done.
+
+    Args:
+        pool: The ThreadPoolExecutor; it takes no more work afterwards.
+
+    SPEC: "Merge mechanism" (the temporary directory is removed on every exit path).
+    """
+    with _RUNNING_LOCK:
+        _STOPPING.set()
+        for proc in _RUNNING:
+            proc.kill()
+    pool.shutdown(wait=True, cancel_futures=True)
+    _STOPPING.clear()
+
+
 def git(args, extra_env=None, data=None, cwd=None):
     """Run git with list args (never a shell) and LC_ALL=C.
 
@@ -374,16 +416,16 @@ def git(args, extra_env=None, data=None, cwd=None):
                 raise Fail("cannot pass a name that is not valid UTF-8 to git on this "
                            "platform: %s" % show(arg))
         argv.append(arg)
-    # subprocess.run refuses stdin= together with input=, so pick exactly one. DEVNULL, not
-    # inheritance, so git never reads the records meant for us.
-    stdin_kw = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
+    # DEVNULL, not inheritance, so git never reads the records meant for us.
+    stdin = subprocess.DEVNULL if data is None else subprocess.PIPE
     try:
-        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                              cwd=cwd, **stdin_kw)
+        proc = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, cwd=cwd)
+        out, err = _communicate(proc, data)
     except OSError as exc:
         # git missing from PATH, or not executable.
         raise Fail("cannot run git: %s" % exc)
-    return proc.returncode, proc.stdout, proc.stderr
+    return proc.returncode, out, err
 
 
 def resolve(ref, extra_env=None):

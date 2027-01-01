@@ -6,9 +6,14 @@ The process counts come from git's own trace (GIT_TRACE2_EVENT), not from a stan
 
 import json
 import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
 import unittest
 
-from fixtures import Repo, Sandbox
+from fixtures import PACKAGE_ROOT, Repo, Sandbox
 from git_overlap.footprint import WORKERS
 
 # More than twice WORKERS, so the queue of waiting comparisons fills and drains.
@@ -111,6 +116,36 @@ class ManyRefsTest(unittest.TestCase):
             with self.subTest(ref=ref):
                 proc = self.footprint([ref])
                 self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+
+    @unittest.skipIf(os.name == "nt", "needs a shell script as git, and POSIX signals")
+    def test_a_signal_does_not_wait_for_running_comparisons(self):
+        """SIGTERM ends the git processes that run, and none starts afterwards."""
+        # A git that never finishes a merge-base, and leaves a file for each one it starts.
+        bin_dir, marks = self.sandbox.mkdir("bin"), self.sandbox.mkdir("marks")
+        script = os.path.join(bin_dir, "git")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\nif [ "$1" = merge-base ]; then : > "%s/$$"; '
+                         'exec sleep 60; fi\nexec "%s" "$@"\n' % (marks, shutil.which("git")))
+        os.chmod(script, 0o755)
+        env = dict(os.environ, PYTHONPATH=PACKAGE_ROOT,
+                   PATH=bin_dir + os.pathsep + os.environ["PATH"])
+        proc = subprocess.Popen([sys.executable, "-m", "git_overlap.footprint", "main"],
+                                cwd=self.repo.path, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.stderr.close)
+        proc.stdin.write("".join(name + "\n" for name in self.names).encode())
+        proc.stdin.close()
+        deadline = time.time() + 30
+        # Every worker is inside a merge-base before the signal arrives.
+        while len(os.listdir(marks)) < WORKERS:
+            self.assertLess(time.time(), deadline, "the comparisons did not start")
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        # Far below the 60 seconds each merge-base would take.
+        self.assertEqual(proc.wait(timeout=20), 128 + signal.SIGTERM)
+        self.assertEqual(proc.stderr.read(), b"")
+        self.assertEqual(len(os.listdir(marks)), WORKERS)
 
 
 if __name__ == "__main__":

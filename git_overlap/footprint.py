@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ._common import (EXIT_NOTHING, Fail, check_safe, git, git_error, ignore_signals,
                       install_signal_handlers, parse_args, read_records, resolve, resolve_many,
-                      run, show, usage_and_version, Records)
+                      run, show, stop_git, usage_and_version, Records)
 from ._worktree import is_worktree_ref, snapshot
 from .pairmerge import private_object_env, remove_tree, repository_layout
 
@@ -195,9 +195,9 @@ def footprint(argv):
                 raise Fail("record %d: %s" % (number, exc))
     finally:
         # Nothing may interrupt the removal of the private directory, and no git process may
-        # still be using it: drop what has not started and wait for what has.
+        # still be using it. After an error or a signal, comparisons may be running: end them.
         ignore_signals()
-        pool.shutdown(wait=True, cancel_futures=True)
+        stop_git(pool)
         if tempdir is not None:
             remove_tree(tempdir)
     out.finish()
