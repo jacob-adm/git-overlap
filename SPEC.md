@@ -75,6 +75,7 @@ contract: the implementation and the tests are both written from it, separately.
   revisions), and `git rev-parse --verify OID^{commit}` must then succeed. Otherwise: exit 2,
   `unknown ref or not a commit: <ref>`, before any merge or diff runs. BASE is resolved before
   stdin is read. "Repeated" means the same spelling, not the same commit.
+  A command may look up several refs with one git process instead, if the result is the same.
   On Windows a program's arguments are Unicode, so a ref that is not valid UTF-8 cannot be
   passed to git at all: there it is exit 2 with `cannot pass a name that is not valid UTF-8 to
   git on this platform: <ref>` (escaped as above) instead of `unknown ref or not a commit`.

@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 
 from . import __version__
 
@@ -337,6 +338,47 @@ def for_terminal(field):
     return "".join(out).encode("utf-8")
 
 
+# The git processes running now, so that stop_git can end those started by other threads.
+_RUNNING = set()
+_RUNNING_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+
+
+def _communicate(proc, data):
+    """Like subprocess.run on a started `proc`, and known to stop_git while it runs."""
+    with proc:
+        try:
+            with _RUNNING_LOCK:
+                _RUNNING.add(proc)
+                # Started just as stop_git ran: it did not see this one.
+                if _STOPPING.is_set():
+                    proc.kill()
+            return proc.communicate(data)
+        except BaseException:
+            # A signal handler raised: end git now, as subprocess.run does.
+            proc.kill()
+            raise
+        finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(proc)
+
+
+def stop_git(pool):
+    """End the git processes that `pool` runs, and wait until its threads are done.
+
+    Args:
+        pool: The ThreadPoolExecutor; it takes no more work afterwards.
+
+    SPEC: "Merge mechanism" (the temporary directory is removed on every exit path).
+    """
+    with _RUNNING_LOCK:
+        _STOPPING.set()
+        for proc in _RUNNING:
+            proc.kill()
+    pool.shutdown(wait=True, cancel_futures=True)
+    _STOPPING.clear()
+
+
 def git(args, extra_env=None, data=None, cwd=None):
     """Run git with list args (never a shell) and LC_ALL=C.
 
@@ -374,16 +416,16 @@ def git(args, extra_env=None, data=None, cwd=None):
                 raise Fail("cannot pass a name that is not valid UTF-8 to git on this "
                            "platform: %s" % show(arg))
         argv.append(arg)
-    # subprocess.run refuses stdin= together with input=, so pick exactly one. DEVNULL, not
-    # inheritance, so git never reads the records meant for us.
-    stdin_kw = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
+    # DEVNULL, not inheritance, so git never reads the records meant for us.
+    stdin = subprocess.DEVNULL if data is None else subprocess.PIPE
     try:
-        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                              cwd=cwd, **stdin_kw)
+        proc = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, cwd=cwd)
+        out, err = _communicate(proc, data)
     except OSError as exc:
         # git missing from PATH, or not executable.
         raise Fail("cannot run git: %s" % exc)
-    return proc.returncode, proc.stdout, proc.stderr
+    return proc.returncode, out, err
 
 
 def resolve(ref, extra_env=None):
@@ -427,6 +469,42 @@ PARTIAL_CLONE = ('the repository is a partial clone and an object is missing; ru
 def missing_object(stderr):
     """Whether git failed because it was not allowed to fetch an object."""
     return b"promisor remote" in stderr or (b"transport '" in stderr and b"not allowed" in stderr)
+
+
+# Names resolve_many may look up: no revision syntax, no space, nothing a line cannot carry.
+_PLAIN_NAME = re.compile(rb"\A[0-9A-Za-z_][0-9A-Za-z_./+#=,-]*\Z")
+_COMMIT_LINE = re.compile(rb"\A([0-9a-f]{40}|[0-9a-f]{64}) commit\Z")
+
+
+def resolve_many(refs):
+    """Look up many refs with one git process; return {ref: commit id} for the plain ones.
+
+    A shortcut for `resolve`, never a replacement: a ref is left out unless it is a plain name
+    that git reports as a commit, and the caller resolves what is left out one at a time. So
+    tags, revision expressions and every error still go through `resolve`.
+
+    Args:
+        refs: The refs as the caller wrote them, as bytes.
+
+    Returns:
+        A dict of the refs that were found, each with its commit id as hex bytes.
+
+    Raises:
+        Fail: git cannot be run.
+
+    SPEC: "Resolving a ref".
+    """
+    names = [ref for ref in refs if _PLAIN_NAME.match(ref) and b".." not in ref]
+    if not names:
+        return {}
+    code, out, _ = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                       data=b"".join(name + b"\n" for name in names))
+    lines = out.splitlines()
+    # One line per name, in order; anything else is not understood, so nothing is taken from it.
+    if code != 0 or len(lines) != len(names):
+        return {}
+    matches = [(name, _COMMIT_LINE.match(line)) for name, line in zip(names, lines)]
+    return {name: match.group(1) for name, match in matches if match}
 
 
 def git_error(stderr, code):
