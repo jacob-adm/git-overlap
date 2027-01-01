@@ -5,16 +5,21 @@ Reads one ref per record on stdin and writes `ref TAB status TAB path` records, 
 set of files a pull request's "files changed" tab shows. SPEC: "git footprint BASE".
 """
 
+import collections
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from ._common import (EXIT_NOTHING, Fail, check_safe, git, git_error, ignore_signals,
-                      install_signal_handlers, parse_args, read_records, resolve, run, show,
-                      usage_and_version, Records)
+                      install_signal_handlers, parse_args, read_records, resolve, resolve_many,
+                      run, show, usage_and_version, Records)
 from ._worktree import is_worktree_ref, snapshot
 from .pairmerge import private_object_env, remove_tree, repository_layout
 
 NAME = "footprint"
+
+# How many refs are compared at once. Each one runs one git process at a time.
+WORKERS = 8
 USAGE = """usage: git footprint [-z] [--json] BASE < refs
 
 For each ref on stdin, list the files it changes compared with its merge base with BASE:
@@ -95,6 +100,29 @@ def changed_files(mb, sha, env=None):
     return pairs
 
 
+def in_order(pool, function, items):
+    """Yield (item, future of function(item)) in input order, a few items ahead at a time.
+
+    Only 2 * WORKERS items are ever started or waiting, so the results held in memory stay few
+    and a failure leaves little started work behind.
+
+    Args:
+        pool: The ThreadPoolExecutor to run in.
+        function: Called with one item.
+        items: The items, as a list.
+
+    Yields:
+        (item, future); future.result() returns the value or raises what the call raised.
+    """
+    waiting = collections.deque()
+    for item in items:
+        waiting.append((item, pool.submit(function, item)))
+        if len(waiting) >= 2 * WORKERS:
+            yield waiting.popleft()
+    while waiting:
+        yield waiting.popleft()
+
+
 def footprint(argv):
     """Run git footprint.
 
@@ -126,9 +154,12 @@ def footprint(argv):
     # A worktree: ref is snapshotted into a private object directory, made on first use and
     # removed on the way out, so the repository itself is never written to.
     tempdir, env, counter = None, None, [0]
+    pool = ThreadPoolExecutor(max_workers=WORKERS)
     install_signal_handlers()
     try:
-        for number, ref in read_records(zero):
+        records = read_records(zero)
+        known = resolve_many([ref for _, ref in records])
+        for number, ref in records:
             # A repeated ref (same spelling) is processed once, at its first occurrence.
             if ref in seen:
                 continue
@@ -143,14 +174,19 @@ def footprint(argv):
                         env = private_object_env(tempdir, objects)
                     refs.append((number, ref, snapshot(ref, env, tempdir, counter)))
                 else:
-                    refs.append((number, ref, resolve(ref)))
+                    refs.append((number, ref, known.get(ref) or resolve(ref)))
             except Fail as exc:
                 raise Fail("record %d: %s" % (number, exc))
-        # Second pass: list each ref's files, refs in input order.
-        for number, ref, sha in refs:
+
+        def compare(item):
+            """Return the changed files of one (number, ref, sha)."""
+            _, ref, sha = item
+            return changed_files(merge_base(base_sha, sha, ref, positionals[0], env), sha, env)
+
+        # Second pass: list each ref's files, refs in input order whichever finishes first.
+        for (number, ref, _), result in in_order(pool, compare, refs):
             try:
-                mb = merge_base(base_sha, sha, ref, positionals[0], env)
-                for status, path in changed_files(mb, sha, env):
+                for status, path in result.result():
                     check_safe(path, safe, "path")
                     # The ref is printed exactly as the caller wrote it.
                     out.write((ref, status, path))
@@ -158,8 +194,10 @@ def footprint(argv):
                 # Errors about this ref name its record (SPEC "Record errors").
                 raise Fail("record %d: %s" % (number, exc))
     finally:
-        # Nothing may interrupt the removal of the private directory.
+        # Nothing may interrupt the removal of the private directory, and no git process may
+        # still be using it: drop what has not started and wait for what has.
         ignore_signals()
+        pool.shutdown(wait=True, cancel_futures=True)
         if tempdir is not None:
             remove_tree(tempdir)
     out.finish()

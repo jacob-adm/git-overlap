@@ -429,6 +429,42 @@ def missing_object(stderr):
     return b"promisor remote" in stderr or (b"transport '" in stderr and b"not allowed" in stderr)
 
 
+# Names resolve_many may look up: no revision syntax, no space, nothing a line cannot carry.
+_PLAIN_NAME = re.compile(rb"\A[0-9A-Za-z_][0-9A-Za-z_./+#=,-]*\Z")
+_COMMIT_LINE = re.compile(rb"\A([0-9a-f]{40}|[0-9a-f]{64}) commit\Z")
+
+
+def resolve_many(refs):
+    """Look up many refs with one git process; return {ref: commit id} for the plain ones.
+
+    A shortcut for `resolve`, never a replacement: a ref is left out unless it is a plain name
+    that git reports as a commit, and the caller resolves what is left out one at a time. So
+    tags, revision expressions and every error still go through `resolve`.
+
+    Args:
+        refs: The refs as the caller wrote them, as bytes.
+
+    Returns:
+        A dict of the refs that were found, each with its commit id as hex bytes.
+
+    Raises:
+        Fail: git cannot be run.
+
+    SPEC: "Resolving a ref".
+    """
+    names = [ref for ref in refs if _PLAIN_NAME.match(ref) and b".." not in ref]
+    if not names:
+        return {}
+    code, out, _ = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                       data=b"".join(name + b"\n" for name in names))
+    lines = out.splitlines()
+    # One line per name, in order; anything else is not understood, so nothing is taken from it.
+    if code != 0 or len(lines) != len(names):
+        return {}
+    matches = [(name, _COMMIT_LINE.match(line)) for name, line in zip(names, lines)]
+    return {name: match.group(1) for name, match in matches if match}
+
+
 def git_error(stderr, code):
     """Describe a git failure for an error message: the first line of stderr, escaped.
 
